@@ -109,13 +109,15 @@ static LY_ERR fill_uplane_ch_common_v2(const uplane_dir_t dir, const xran_mplane
   /* the DU carries the cyclic prefix in samples, o-ran-uplane-conf expects Ts (1/30.72 MHz) */
   const uint64_t ts_rate = 30720000;
   const uint64_t srate = (uint64_t)oai->sample_rate;
-  char cp_len[8];
-  snprintf(cp_len, sizeof(cp_len), "%lu", (unsigned long)((cfg->cp_prefix0 * ts_rate + srate / 2) / srate));
+  const uint32_t cp_ts = (uint32_t)((cfg->cp_prefix0 * ts_rate + srate / 2) / srate);
+  const uint32_t cp_other_ts = (uint32_t)((cfg->cp_prefix_other * ts_rate + srate / 2) / srate);
+  char cp_len[16];
+  snprintf(cp_len, sizeof(cp_len), "%u", cp_ts);
   ret = lyd_new_term(*root, NULL, "cp-length", cp_len, 0, NULL);
   VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"cp-length\" node.\n");
 
-  char cp_len_other[8];
-  snprintf(cp_len_other, sizeof(cp_len_other), "%lu", (unsigned long)((cfg->cp_prefix_other * ts_rate + srate / 2) / srate));
+  char cp_len_other[16];
+  snprintf(cp_len_other, sizeof(cp_len_other), "%u", cp_other_ts);
   ret = lyd_new_term(*root, NULL, "cp-length-other", cp_len_other, 0, NULL);
   VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"cp-length-other\" node.\n");
 
@@ -244,8 +246,16 @@ static bool create_uplane_conf_v2(const ru_session_t *ru_session, const openair0
 
   const size_t num_rx_ch = oai->rx_num_channels / num_rus;
 
+  /* Carrier names are taken from the O-RU tx-arrays/rx-arrays, i.e. one per
+     antenna. A single-carrier cell must still be modelled as ONE array-carrier
+     linked to all the endpoints: declaring one carrier per antenna stacks
+     overlapping carriers on the same frequency, which the Metanoia Cobra
+     rejects with a bandwidth overlap error and which leaves its AP unable to
+     recalibrate after the configuration is applied. */
+  const bool single_carrier = (ru_session->xran_mplane.vendor == RU_VENDOR_METANOIA);
+
   // RX carriers
-  const size_t num_rx_carriers = (ru_session->ru_mplane_config.rx_carriers.num == 1) ? 1 : num_rx_ch;
+  const size_t num_rx_carriers = (single_carrier || ru_session->ru_mplane_config.rx_carriers.num == 1) ? 1 : num_rx_ch;
   for (size_t i = 0; i < num_rx_carriers; i++) {
     struct lyd_node *rx_carrier_node = NULL;
     ret = lyd_new_list(*root, NULL, "rx-array-carriers", 0, &rx_carrier_node, ru_session->ru_mplane_config.rx_carriers.name[i]);
@@ -289,7 +299,7 @@ static bool create_uplane_conf_v2(const ru_session_t *ru_session, const openair0
   const size_t num_tx_ch = oai->tx_num_channels / num_rus;
 
   // TX carriers
-  const size_t num_tx_carriers = (ru_session->ru_mplane_config.tx_carriers.num == 1) ? 1 : num_tx_ch;
+  const size_t num_tx_carriers = (single_carrier || ru_session->ru_mplane_config.tx_carriers.num == 1) ? 1 : num_tx_ch;
   for (size_t i = 0; i < num_tx_carriers; i++) {
     struct lyd_node *tx_carrier_node = NULL;
     ret = lyd_new_list(*root, NULL, "tx-array-carriers", 0, &tx_carrier_node, ru_session->ru_mplane_config.tx_carriers.name[i]);
