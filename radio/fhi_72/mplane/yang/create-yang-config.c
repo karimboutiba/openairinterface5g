@@ -133,8 +133,15 @@ static LY_ERR fill_uplane_ch_common_v2(const uplane_dir_t dir, const xran_mplane
   ret = lyd_new_term(prb_per_scs, NULL, "number-of-prb", num_prb, 0, NULL);
   VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"number-of-prb\" node.\n");
 
-  char freq_offset[8];
-  if (dir == UP_CH_RX || dir == UP_CH_PRACH) {
+  char freq_offset[16];
+  if (xran_mplane->vendor == RU_VENDOR_METANOIA) {
+    /* o-ran-uplane-conf defines this as the spacing between the centre of RE#0
+       of RB#0 and the centre of the channel bandwidth, counted in 15 kHz units:
+       (num_rb * 12 / 2) subcarriers of 15 kHz * 2^mu each. FAPI's k0, used
+       below, is the Point A offset and is a different quantity. */
+    const int offset_to_center = -(oai->num_rb_dl * 12 / 2) * (1 << cfg->mu);
+    snprintf(freq_offset, sizeof(freq_offset), "%d", offset_to_center);
+  } else if (dir == UP_CH_RX || dir == UP_CH_PRACH) {
     snprintf(freq_offset, sizeof(freq_offset), "%d", cfg->ul_k0[cfg->mu]);
   } else {
     snprintf(freq_offset, sizeof(freq_offset), "%d", cfg->dl_k0[cfg->mu]);
