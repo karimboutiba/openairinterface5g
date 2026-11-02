@@ -130,13 +130,19 @@ bool load_yang_models(ru_session_t *ru_session, const char *buffer)
   AssertError(ret == LY_SUCCESS, return false, "[MPLANE] Unable to create libyang context: %s.\n", ly_errmsg(*ctx));
 #endif
 
+  /* Enable every feature of the loaded models: leaves such as
+     o-ran-compression-factors' fs-offset sit behind an if-feature and cannot be
+     created at all if the feature is left disabled. */
+  const char *all_features[] = {"*", NULL};
+  (void)all_features;
+
   const size_t num_models = sizeof(yang_models) / sizeof(yang_models[0]);
   for (size_t i = 0; i < num_models; ++i) {
 #ifdef MPLANE_V1
     const struct lys_module *mod = ly_ctx_load_module(*ctx, yang_models[i], NULL);
     AssertError(mod != NULL, return false, "[MPLANE] Failed to load yang model %s.\n", yang_models[i]);
 #elif defined MPLANE_V2
-    const struct lys_module *mod = ly_ctx_load_module(*ctx, yang_models[i], NULL, NULL);
+    const struct lys_module *mod = ly_ctx_load_module(*ctx, yang_models[i], NULL, all_features);
     AssertError(mod != NULL, return false, "[MPLANE] Failed to load yang model %s.\n", yang_models[i]);
 #endif
   }

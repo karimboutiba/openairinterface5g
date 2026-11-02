@@ -201,6 +201,14 @@ static void fix_metanoia_setting(xran_mplane_t *xran_mplane, const uint32_t inte
 
   /* PRACH eAxC ids follow the PUSCH ones: ports 0..N-1 carry PUSCH, N..2N-1 PRACH */
   xran_mplane->prach_offset = max_num_ant;
+
+  /* Full-scale offsets the Cobra applies natively (rumanager.conf,
+     low_level_{tx,rx}_endpoint/compression/fs-offset). Leaving them at the
+     YANG default of 0 overdrives the downlink: the O-RU then reports its ACLR
+     far out of specification and its DSP stops answering on OpenAMP a few
+     seconds into the traffic. */
+  xran_mplane->fs_offset_tx = 7;
+  xran_mplane->fs_offset_rx = 16;
 }
 
 bool get_config_for_xran(const char *buffer, const int max_num_ant, xran_mplane_t *xran_mplane)

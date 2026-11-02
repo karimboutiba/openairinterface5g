@@ -170,6 +170,17 @@ static LY_ERR fill_uplane_ch_common_v2(const uplane_dir_t dir, const xran_mplane
     VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"compression-method\" node.\n");
   }
 
+  const uint8_t fs_offset = (dir == UP_CH_TX) ? xran_mplane->fs_offset_tx : xran_mplane->fs_offset_rx;
+  if (fs_offset != 0) {
+    char fs_offset_str[8];
+    snprintf(fs_offset_str, sizeof(fs_offset_str), "%u", fs_offset);
+    /* fs-offset sits behind the CONFIGURABLE-FS-OFFSET feature: warn rather than
+       abort if the O-RU model does not expose it, so that the rest of the
+       endpoint is still emitted. */
+    if (lyd_new_term(compression_node, NULL, "fs-offset", fs_offset_str, 0, NULL) != LY_SUCCESS)
+      MP_LOG_W("[MPLANE] Unable to set fs-offset %u; is CONFIGURABLE-FS-OFFSET supported?\n", fs_offset);
+  }
+
   struct lyd_node *eaxc_conf = NULL;
   ret = lyd_new_inner(*root, NULL, "e-axcid", 0, &eaxc_conf);
   VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"e-axcid\" node.\n");

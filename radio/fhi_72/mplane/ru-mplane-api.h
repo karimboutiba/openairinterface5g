@@ -128,6 +128,11 @@ typedef struct {
   int16_t frame_str; // might be needed in the future xran releases
   bool managed_delay;
 
+  /* Full-scale adjustment of the IQ format, per direction. Not exposed in the
+     O-RU operational datastore, so it has to be supplied per vendor. */
+  uint8_t fs_offset_tx;
+  uint8_t fs_offset_rx;
+
   double max_tx_gain;
 
 } xran_mplane_t;
