@@ -90,9 +90,10 @@ static bool create_proc_elem_v2(const ru_session_t *ru_session, const size_t idx
 
 typedef enum { UP_CH_RX, UP_CH_TX, UP_CH_PRACH } uplane_dir_t;
 
-static LY_ERR fill_uplane_ch_common_v2(const uplane_dir_t dir, const xran_mplane_t *xran_mplane, const split7_config_t *cfg, const size_t idx, struct lyd_node **root)
+static LY_ERR fill_uplane_ch_common_v2(const uplane_dir_t dir, const xran_mplane_t *xran_mplane, const openair0_config_t *oai, const size_t idx, struct lyd_node **root)
 {
   LY_ERR ret = LY_SUCCESS;
+  const split7_config_t *cfg = &oai->split7;
 
   char frame_str[8];
   snprintf(frame_str, sizeof(frame_str), "%d", (cfg->fftSize << 4) + cfg->mu); // 3GPP TS 38.211
@@ -105,15 +106,28 @@ static LY_ERR fill_uplane_ch_common_v2(const uplane_dir_t dir, const xran_mplane
   ret = lyd_new_term(*root, NULL, "cp-type", cp_type, 0, NULL);
   VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"cp-type\" node.\n");
 
+  /* the DU carries the cyclic prefix in samples, o-ran-uplane-conf expects Ts (1/30.72 MHz) */
+  const uint64_t ts_rate = 30720000;
+  const uint64_t srate = (uint64_t)oai->sample_rate;
   char cp_len[8];
-  snprintf(cp_len, sizeof(cp_len), "%d", cfg->cp_prefix0);
+  snprintf(cp_len, sizeof(cp_len), "%lu", (unsigned long)((cfg->cp_prefix0 * ts_rate + srate / 2) / srate));
   ret = lyd_new_term(*root, NULL, "cp-length", cp_len, 0, NULL);
   VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"cp-length\" node.\n");
 
   char cp_len_other[8];
-  snprintf(cp_len_other, sizeof(cp_len_other), "%d", cfg->cp_prefix_other);
+  snprintf(cp_len_other, sizeof(cp_len_other), "%lu", (unsigned long)((cfg->cp_prefix_other * ts_rate + srate / 2) / srate));
   ret = lyd_new_term(*root, NULL, "cp-length-other", cp_len_other, 0, NULL);
   VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"cp-length-other\" node.\n");
+
+  /* number of PRBs the endpoint has to handle for the configured numerology */
+  struct lyd_node *prb_per_scs = NULL;
+  ret = lyd_new_list(*root, NULL, "number-of-prb-per-scs", 0, &prb_per_scs, scs_name[cfg->mu]);
+  VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"number-of-prb-per-scs\" node.\n");
+
+  char num_prb[8];
+  snprintf(num_prb, sizeof(num_prb), "%d", oai->num_rb_dl);
+  ret = lyd_new_term(prb_per_scs, NULL, "number-of-prb", num_prb, 0, NULL);
+  VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"number-of-prb\" node.\n");
 
   char freq_offset[8];
   if (dir == UP_CH_RX || dir == UP_CH_PRACH) {
@@ -177,14 +191,17 @@ static LY_ERR fill_uplane_ch_common_v2(const uplane_dir_t dir, const xran_mplane
   return LY_SUCCESS;
 }
 
-static bool fill_uplane_ch_rx_v2(const uplane_dir_t dir, const xran_mplane_t *xran_mplane, const split7_config_t *cfg, const size_t idx, struct lyd_node **root)
+static bool fill_uplane_ch_rx_v2(const uplane_dir_t dir, const xran_mplane_t *xran_mplane, const openair0_config_t *oai, const size_t idx, struct lyd_node **root)
 {
   LY_ERR ret = LY_SUCCESS;
+  const split7_config_t *cfg = &oai->split7;
 
-  ret = fill_uplane_ch_common_v2(dir, xran_mplane, cfg, idx, root);
+  ret = fill_uplane_ch_common_v2(dir, xran_mplane, oai, idx, root);
   VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create common nodes.\n");
 
-  const char *managed_delay = xran_mplane->managed_delay ? "true" : "false";
+  /* managed_delay is true when the O-RU reports MANAGED delay support, in which
+     case the non-time-managed mode must be disabled */
+  const char *managed_delay = xran_mplane->managed_delay ? "false" : "true";
   ret = lyd_new_term(*root, NULL, "non-time-managed-delay-enabled", managed_delay, 0, NULL);
   VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"non-time-managed-delay-enabled\" node.\n");
 
@@ -207,11 +224,11 @@ static bool fill_uplane_ch_rx_v2(const uplane_dir_t dir, const xran_mplane_t *xr
   return true;
 }
 
-static bool fill_uplane_ch_tx_v2(const xran_mplane_t *xran_mplane, const split7_config_t *cfg, const size_t idx, struct lyd_node **root)
+static bool fill_uplane_ch_tx_v2(const xran_mplane_t *xran_mplane, const openair0_config_t *oai, const size_t idx, struct lyd_node **root)
 {
   LY_ERR ret = LY_SUCCESS;
 
-  ret = fill_uplane_ch_common_v2(UP_CH_TX, xran_mplane, cfg, idx, root);
+  ret = fill_uplane_ch_common_v2(UP_CH_TX, xran_mplane, oai, idx, root);
   VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create common nodes.\n");
 
   return true;
@@ -260,7 +277,9 @@ static bool create_uplane_conf_v2(const ru_session_t *ru_session, const openair0
     ret = lyd_new_term(rx_carrier_node, NULL, "gain-correction", "0", 0, NULL);
     VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"gain-correction\" node.\n");
 
-    ret = lyd_new_term(rx_carrier_node, NULL, "n-ta-offset", "0", 0, NULL);
+    // 3GPP TS 38.133 7.1.2: 25600 Tc in FR1, 13792 Tc in FR2
+    const char *n_ta_offset = (oai->rx_freq[0] < 6e9) ? "25600" : "13792";
+    ret = lyd_new_term(rx_carrier_node, NULL, "n-ta-offset", n_ta_offset, 0, NULL);
     VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"n-ta-offset\" node.\n");
 
     ret = lyd_new_term(rx_carrier_node, NULL, "active", "ACTIVE", 0, NULL);
@@ -293,9 +312,10 @@ static bool create_uplane_conf_v2(const ru_session_t *ru_session, const openair0
 
     // oai->tx_gain takes the value of att_tx from the RU section of gNB config file
     // we assume the same gain is applied to all channels; same as above for the frequency
-    const double tx_gain_value = ((oai->tx_gain[0] * 10000) < ru_session->xran_mplane.max_tx_gain) ? (oai->tx_gain[0] * 10000) : ru_session->xran_mplane.max_tx_gain;
-    char tx_gain_str[8];
-    snprintf(tx_gain_str, sizeof(tx_gain_str), "%.f", tx_gain_value);
+    // o-ran-uplane-conf expresses the gain in dB (decimal64), capped by the O-RU max-gain
+    const double tx_gain_value = (oai->tx_gain[0] < ru_session->xran_mplane.max_tx_gain) ? oai->tx_gain[0] : ru_session->xran_mplane.max_tx_gain;
+    char tx_gain_str[16];
+    snprintf(tx_gain_str, sizeof(tx_gain_str), "%.1f", tx_gain_value);
     ret = lyd_new_term(tx_carrier_node, NULL, "gain", tx_gain_str, 0, NULL);
     VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"gain\" node.\n");
   
@@ -311,8 +331,12 @@ static bool create_uplane_conf_v2(const ru_session_t *ru_session, const openair0
 
   // this is a hack due to Benetel limitation
   // 2x2 mode requires 2 odd (1+3) or 2 even (0+2) antennas
-  int i_rx = (num_rx_ch == 2) ? 2 : 1;
-  int i_tx = (num_tx_ch == 2) ? 2 : 1;
+  const bool benetel = (ru_session->xran_mplane.vendor == RU_VENDOR_BENETEL);
+  int i_rx = (benetel && num_rx_ch == 2) ? 2 : 1;
+  int i_tx = (benetel && num_tx_ch == 2) ? 2 : 1;
+
+  // Metanoia Cobra exposes a single PRACH eAxC (SDK release note: "1 PRACH only")
+  const size_t num_prach_ch = (ru_session->xran_mplane.vendor == RU_VENDOR_METANOIA) ? 1 : num_rx_ch;
 
   // PUSCH & PRACH endpoints
   for (size_t i = 0; i < num_rx_ch; i++) {
@@ -320,16 +344,18 @@ static bool create_uplane_conf_v2(const ru_session_t *ru_session, const openair0
     ret = lyd_new_list(*root, NULL, "low-level-rx-endpoints", 0, &pusch_node, ru_session->ru_mplane_config.rx_endpoints.name[i * i_rx]);
     VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-endpoints\" node.\n");
     
-    success = fill_uplane_ch_rx_v2(UP_CH_RX, &ru_session->xran_mplane, &oai->split7, i, &pusch_node);
+    success = fill_uplane_ch_rx_v2(UP_CH_RX, &ru_session->xran_mplane, oai, i, &pusch_node);
     VERIFY_SUCCESS(success, "[MPLANE] Failed to fill \"low-level-rx-endpoints\" node for %s.\n", ru_session->ru_mplane_config.rx_endpoints.name[i * i_rx]);
 
-    const size_t prach_endpoint_name_offset = i * i_rx + (ru_session->ru_mplane_config.rx_endpoints.num / 2);
-    struct lyd_node *prach_node = NULL;
-    ret = lyd_new_list(*root, NULL, "low-level-rx-endpoints", 0, &prach_node, ru_session->ru_mplane_config.rx_endpoints.name[prach_endpoint_name_offset]);
-    VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-endpoints\" node.\n");
+    if (i < num_prach_ch) {
+      const size_t prach_endpoint_name_offset = i * i_rx + (ru_session->ru_mplane_config.rx_endpoints.num / 2);
+      struct lyd_node *prach_node = NULL;
+      ret = lyd_new_list(*root, NULL, "low-level-rx-endpoints", 0, &prach_node, ru_session->ru_mplane_config.rx_endpoints.name[prach_endpoint_name_offset]);
+      VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-endpoints\" node.\n");
 
-    success = fill_uplane_ch_rx_v2(UP_CH_PRACH, &ru_session->xran_mplane, &oai->split7, i + ru_session->xran_mplane.prach_offset, &prach_node);
-    VERIFY_SUCCESS(success, "[MPLANE] Failed to fill \"low-level-rx-endpoints\" node for %s.\n", ru_session->ru_mplane_config.rx_endpoints.name[prach_endpoint_name_offset]);
+      success = fill_uplane_ch_rx_v2(UP_CH_PRACH, &ru_session->xran_mplane, oai, i + ru_session->xran_mplane.prach_offset, &prach_node);
+      VERIFY_SUCCESS(success, "[MPLANE] Failed to fill \"low-level-rx-endpoints\" node for %s.\n", ru_session->ru_mplane_config.rx_endpoints.name[prach_endpoint_name_offset]);
+    }
   }
 
   // PDSCH endpoints
@@ -338,7 +364,7 @@ static bool create_uplane_conf_v2(const ru_session_t *ru_session, const openair0
     ret = lyd_new_list(*root, NULL, "low-level-tx-endpoints", 0, &pdsch_node, ru_session->ru_mplane_config.tx_endpoints.name[i * i_tx]);
     VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-tx-endpoints\" node.\n");
 
-    success = fill_uplane_ch_tx_v2(&ru_session->xran_mplane, &oai->split7, i, &pdsch_node);
+    success = fill_uplane_ch_tx_v2(&ru_session->xran_mplane, oai, i, &pdsch_node);
     VERIFY_SUCCESS(success, "[MPLANE] Failed to fill \"low-level-tx-endpoints\" node for %s.\n", ru_session->ru_mplane_config.tx_endpoints.name[i * i_tx]);
   }
 
@@ -362,21 +388,23 @@ static bool create_uplane_conf_v2(const ru_session_t *ru_session, const openair0
     VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-endpoint\" node.\n");
 
     // PRACH
-    struct lyd_node *prach_link_node = NULL;
-    char prach_link[16];
-    snprintf(prach_link, sizeof(prach_link), "%s%ld", "PrachLink", i);
-    ret = lyd_new_list(*root, NULL, "low-level-rx-links", 0, &prach_link_node, prach_link);
-    VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-links\" node.\n");
+    if (i < num_prach_ch) {
+      struct lyd_node *prach_link_node = NULL;
+      char prach_link[16];
+      snprintf(prach_link, sizeof(prach_link), "%s%ld", "PrachLink", i);
+      ret = lyd_new_list(*root, NULL, "low-level-rx-links", 0, &prach_link_node, prach_link);
+      VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-links\" node.\n");
 
-    ret = lyd_new_term(prach_link_node, NULL, "processing-element", u_proc_elem, 0, NULL);
-    VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"processing-element\" node.\n");
+      ret = lyd_new_term(prach_link_node, NULL, "processing-element", u_proc_elem, 0, NULL);
+      VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"processing-element\" node.\n");
 
-    ret = lyd_new_term(prach_link_node, NULL, "rx-array-carrier", ru_session->ru_mplane_config.rx_carriers.name[rx_carrier_id], 0, NULL);
-    VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"rx-array-carrier\" node.\n");
+      ret = lyd_new_term(prach_link_node, NULL, "rx-array-carrier", ru_session->ru_mplane_config.rx_carriers.name[rx_carrier_id], 0, NULL);
+      VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"rx-array-carrier\" node.\n");
 
-    const size_t prach_endpoint_name_offset = i * i_rx + (ru_session->ru_mplane_config.rx_endpoints.num / 2);
-    ret = lyd_new_term(prach_link_node, NULL, "low-level-rx-endpoint", ru_session->ru_mplane_config.rx_endpoints.name[prach_endpoint_name_offset], 0, NULL);
-    VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-endpoint\" node.\n");
+      const size_t prach_endpoint_name_offset = i * i_rx + (ru_session->ru_mplane_config.rx_endpoints.num / 2);
+      ret = lyd_new_term(prach_link_node, NULL, "low-level-rx-endpoint", ru_session->ru_mplane_config.rx_endpoints.name[prach_endpoint_name_offset], 0, NULL);
+      VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-endpoint\" node.\n");
+    }
   }
 
   // PDSCH links

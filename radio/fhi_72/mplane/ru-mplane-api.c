@@ -179,6 +179,30 @@ static void fix_benetel_setting(xran_mplane_t *xran_mplane, const uint32_t inter
   }
 }
 
+/* Metanoia Cobra: the O-RU under-reports the fronthaul MTU and leaves the
+   compression bitwidth unset; max-gain is reported correctly and is kept. */
+static void fix_metanoia_setting(xran_mplane_t *xran_mplane, const uint32_t interface_mtu, const int16_t first_iq_width, const int max_num_ant)
+{
+  if (interface_mtu < 9000) {
+    MP_LOG_I("Interface MTU %d unreliable/not correctly reported by Metanoia O-RU, hardcoding to 9000.\n", interface_mtu);
+    xran_mplane->mtu = 9000;
+  } else {
+    xran_mplane->mtu = interface_mtu;
+  }
+
+  if (xran_mplane->iq_width == 255) {
+    if (first_iq_width != 9) {
+      MP_LOG_I("IQ bitwidth %d unreliable/not correctly reported by Metanoia O-RU, hardcoding to 9.\n", first_iq_width);
+      xran_mplane->iq_width = 9;
+    } else {
+      xran_mplane->iq_width = first_iq_width;
+    }
+  }
+
+  /* PRACH eAxC ids follow the PUSCH ones: ports 0..N-1 carry PUSCH, N..2N-1 PRACH */
+  xran_mplane->prach_offset = max_num_ant;
+}
+
 bool get_config_for_xran(const char *buffer, const int max_num_ant, xran_mplane_t *xran_mplane)
 {
   /* some O-RU vendors are not fully compliant as per M-plane specifications */
@@ -240,9 +264,14 @@ bool get_config_for_xran(const char *buffer, const int max_num_ant, xran_mplane_
   // Model name
   char *model_name = get_ru_xml_node(buffer, "model-name");
 
-  if (strcasecmp(ru_vendor, "BENETEL") == 0 /* || strcmp(ru_vendor, "VVDN-LPRU") == 0 || strcmp(ru_vendor, "Metanoia") == 0 */) {
+  if (strcasecmp(ru_vendor, "BENETEL") == 0) {
+    xran_mplane->vendor = RU_VENDOR_BENETEL;
     fix_benetel_setting(xran_mplane, interface_mtu, first_iq_width, max_num_ant, model_name);
+  } else if (strcasecmp(ru_vendor, "METANOIA") == 0) {
+    xran_mplane->vendor = RU_VENDOR_METANOIA;
+    fix_metanoia_setting(xran_mplane, interface_mtu, first_iq_width, max_num_ant);
   } else {
+    xran_mplane->vendor = RU_VENDOR_UNKNOWN;
     AssertError(false, return false, "[MPLANE] %s RU currently not supported.\n", ru_vendor);
   }
 

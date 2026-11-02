@@ -99,7 +99,15 @@ typedef struct {
 
 } ru_notif_t;
 
+/* O-RU vendors whose M-plane deviations are handled explicitly */
+typedef enum {
+  RU_VENDOR_UNKNOWN = 0,
+  RU_VENDOR_BENETEL,
+  RU_VENDOR_METANOIA,
+} ru_vendor_t;
+
 typedef struct {
+  ru_vendor_t vendor;
   char *ru_mac_addr;
   uint32_t mtu;
   uint8_t comp_hdr_type;
