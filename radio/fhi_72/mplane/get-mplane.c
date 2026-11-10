@@ -9,9 +9,13 @@
 
 bool get_mplane(ru_session_t *ru_session, char **answer)
 {
+  return get_mplane_filter(ru_session, NULL, answer);
+}
+
+bool get_mplane_filter(ru_session_t *ru_session, const char *filter, char **answer)
+{
   int timeout = CLI_RPC_REPLY_TIMEOUT;
   struct nc_rpc *rpc;
-  char *filter = NULL; // e.g. "/o-ran-delay-management:delay-management";
   NC_WD_MODE wd = NC_WD_ALL;
   NC_PARAMTYPE param = NC_PARAMTYPE_CONST;
 

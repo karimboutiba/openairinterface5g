@@ -164,6 +164,45 @@ static void init_ru_notif(ru_session_t *ru_session, const char* buffer)
   free(ptp_state);
 }
 
+/* Read the carriers' real state back from the O-RU.
+
+   The Metanoia Cobra reports hardware usage-state "idle" even when its carriers
+   are READY, so the state init_ru_notif() derives at connect time is wrong. On
+   top of that, a configuration that already matches the running one produces no
+   carrier-state-change notification at all, so nothing would ever correct it and
+   the readiness gate in transport_init() would wait forever.
+
+   Called after the configuration is committed, once any reconfiguration has had
+   time to take the carriers down: if the O-RU is still resetting we store
+   DISABLED/BUSY here and the notification-driven gate takes over as before; if
+   nothing changed we store READY and the gate passes straight through. */
+static bool refresh_carrier_state(ru_session_t *ru_session)
+{
+  char *answer = NULL;
+  bool success = get_mplane_filter(ru_session, "/o-ran-uplane-conf:user-plane-configuration", &answer);
+  AssertError(success, return false, "[MPLANE] Unable to read back the carrier states.\n");
+
+  bool all_ready = false;
+  for (const char *p = answer; (p = strstr(p, "<state>")) != NULL; p += 7) {
+    const char *value = p + 7;
+    if (strncmp(value, "READY<", 6) != 0) {
+      all_ready = false;
+      break;
+    }
+    all_ready = true;
+  }
+  free(answer);
+
+  const carrier_state_e state = all_ready ? READY_CARRIER : DISABLED_CARRIER;
+  ru_session->ru_notif.tx_carrier_state = state;
+  ru_session->ru_notif.rx_carrier_state = state;
+  ru_session->ru_notif.config_change = true;
+  MP_LOG_I("Carriers of RU \"%s\" are %s after configuration.\n",
+           ru_session->ru_ip_add, all_ready ? "READY" : "not yet READY");
+
+  return true;
+}
+
 bool manage_ru(ru_session_t *ru_session, const openair0_config_t *oai, const size_t num_rus)
 {
   bool success = false;
@@ -210,8 +249,20 @@ bool manage_ru(ru_session_t *ru_session, const openair0_config_t *oai, const siz
   while (1) {
     sleep(5);
     if (!ru_session->ru_notif.ptp_state && !ru_session->ru_notif.hardware.oper_state && !ru_session->ru_notif.hardware.admin_state && !ru_session->ru_notif.hardware.avail_state) {
-      success = get_running_u_plane_config(ru_session);
-      AssertError(success, return false, "[MPLANE] Unable to get running U-plane configuration.\n");
+      /* get_running_u_plane_config() wipes the O-RU's U-plane configuration before
+         we push ours. On the Metanoia Cobra that wipe is a configuration change of
+         its own: the O-RU runs its full reset path and comes back activating the
+         carriers through the M-plane "active-only" route
+         ("AP 0 ORAN ACTIVE bypass due to MPlane enabled!") instead of its own
+         "AP 0 ORAN ACTIVE success!" sequence. The AP is then only half activated
+         and its DSP stops answering on OpenAMP ~20 s into the traffic, after which
+         rumanager starts an AP recovery that fails. Merging straight onto the
+         running configuration avoids the intermediate empty state, and leaves an
+         already-correct configuration as an empty diff. */
+      if (ru_session->xran_mplane.vendor != RU_VENDOR_METANOIA) {
+        success = get_running_u_plane_config(ru_session);
+        AssertError(success, return false, "[MPLANE] Unable to get running U-plane configuration.\n");
+      }
 
       char *content = NULL;
       success = configure_ru_from_yang(ru_session, oai, num_rus, &content);
@@ -220,6 +271,12 @@ bool manage_ru(ru_session_t *ru_session, const openair0_config_t *oai, const siz
       success = edit_val_commmit_rpc(ru_session, content, NC_RPC_EDIT_DFLTOP_MERGE);
       AssertError(success, return false, "[MPLANE] Unable to continue.\n");
       free(content);
+
+      /* give a reconfiguration, if the commit triggered one, the time to take the
+         carriers down before sampling their state */
+      sleep(10);
+      success = refresh_carrier_state(ru_session);
+      AssertError(success, return false, "[MPLANE] Unable to continue.\n");
       break;
     }
   }

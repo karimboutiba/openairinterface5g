@@ -8,5 +8,6 @@
 #include "ru-mplane-api.h"
 
 bool get_mplane(ru_session_t *ru_session, char **answer);
+bool get_mplane_filter(ru_session_t *ru_session, const char *filter, char **answer);
 
 #endif /* GET_MPLANE_H */
