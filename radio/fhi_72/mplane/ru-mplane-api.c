@@ -208,7 +208,14 @@ static void fix_metanoia_setting(xran_mplane_t *xran_mplane, const uint32_t inte
      far out of specification and its DSP stops answering on OpenAMP a few
      seconds into the traffic. */
   xran_mplane->fs_offset_tx = 7;
-  xran_mplane->fs_offset_rx = 16;
+  xran_mplane->fs_offset_rx = 0;
+
+  /* The Cobra does not read ul-fft-sampling-offset as a frame-structure delta.
+     Its own OAI reference (/usr/share/meta-oran-mplaned/oai-o-ran-uplane-conf.xml)
+     carries 21 on every RX endpoint, PUSCH and PRACH alike. The computed values
+     (0 for PUSCH, 64 for PRACH) wedge the DSP: the AP stops answering on OpenAMP
+     ~20 s into the traffic and rumanager starts an AP recovery process. */
+  xran_mplane->ul_fft_offset = 21;
 }
 
 bool get_config_for_xran(const char *buffer, const int max_num_ant, xran_mplane_t *xran_mplane)
@@ -251,6 +258,10 @@ bool get_config_for_xran(const char *buffer, const int max_num_ant, xran_mplane_
   xran_mplane->ccid = 0;
   // RU port ID
   xran_mplane->ru_port = 0;
+
+  /* negative means "derive ul-fft-sampling-offset from the frame structure";
+     a vendor fix-up may override it with a fixed value */
+  xran_mplane->ul_fft_offset = -1;
 
   // Frame structure
   match_list = NULL;

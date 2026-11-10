@@ -132,6 +132,8 @@ typedef struct {
      O-RU operational datastore, so it has to be supplied per vendor. */
   uint8_t fs_offset_tx;
   uint8_t fs_offset_rx;
+  /* when non-negative, overrides the computed ul-fft-sampling-offset */
+  int16_t ul_fft_offset;
 
   double max_tx_gain;
 

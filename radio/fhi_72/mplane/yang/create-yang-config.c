@@ -239,7 +239,9 @@ static bool fill_uplane_ch_rx_v2(const uplane_dir_t dir, const xran_mplane_t *xr
   } else if (dir == UP_CH_PRACH) {
     frame = (cfg->prach_fftSize << 4) + cfg->mu; // TODO: handle long PRACH
   }
-  snprintf(ul_fft_offset, sizeof(ul_fft_offset), "%d", xran_mplane->frame_str - frame);
+  const int fft_sampling_offset =
+      (xran_mplane->ul_fft_offset >= 0) ? xran_mplane->ul_fft_offset : xran_mplane->frame_str - frame;
+  snprintf(ul_fft_offset, sizeof(ul_fft_offset), "%d", fft_sampling_offset);
   ret = lyd_new_term(fft_offset, NULL, "ul-fft-sampling-offset", ul_fft_offset, 0, NULL);
   VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"ul-fft-sampling-offset\" node.\n");
 
@@ -397,9 +399,6 @@ static bool create_uplane_conf_v2(const ru_session_t *ru_session, const openair0
   int i_rx = (benetel && num_rx_ch == 2) ? 2 : 1;
   int i_tx = (benetel && num_tx_ch == 2) ? 2 : 1;
 
-  // Metanoia Cobra exposes a single PRACH eAxC (SDK release note: "1 PRACH only")
-  const size_t num_prach_ch = (ru_session->xran_mplane.vendor == RU_VENDOR_METANOIA) ? 1 : num_rx_ch;
-
   // and lists its static endpoints in an order that does not follow the antenna index
   const bool rank_eps = (ru_session->xran_mplane.vendor == RU_VENDOR_METANOIA);
   const uplane_info_t *tx_eps = &ru_session->ru_mplane_config.tx_endpoints;
@@ -418,15 +417,13 @@ static bool create_uplane_conf_v2(const ru_session_t *ru_session, const openair0
     success = fill_uplane_ch_rx_v2(UP_CH_RX, &ru_session->xran_mplane, oai, i, &pusch_node);
     VERIFY_SUCCESS(success, "[MPLANE] Failed to fill \"low-level-rx-endpoints\" node for %s.\n", rx_eps->name[RX_EP_IDX(i)]);
 
-    if (i < num_prach_ch) {
-      const size_t prach_endpoint_name_offset = PRACH_EP_IDX(i);
-      struct lyd_node *prach_node = NULL;
-      ret = lyd_new_list(*root, NULL, "low-level-rx-endpoints", 0, &prach_node, rx_eps->name[prach_endpoint_name_offset]);
-      VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-endpoints\" node.\n");
+    const size_t prach_endpoint_name_offset = PRACH_EP_IDX(i);
+    struct lyd_node *prach_node = NULL;
+    ret = lyd_new_list(*root, NULL, "low-level-rx-endpoints", 0, &prach_node, rx_eps->name[prach_endpoint_name_offset]);
+    VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-endpoints\" node.\n");
 
-      success = fill_uplane_ch_rx_v2(UP_CH_PRACH, &ru_session->xran_mplane, oai, i + ru_session->xran_mplane.prach_offset, &prach_node);
-      VERIFY_SUCCESS(success, "[MPLANE] Failed to fill \"low-level-rx-endpoints\" node for %s.\n", rx_eps->name[prach_endpoint_name_offset]);
-    }
+    success = fill_uplane_ch_rx_v2(UP_CH_PRACH, &ru_session->xran_mplane, oai, i + ru_session->xran_mplane.prach_offset, &prach_node);
+    VERIFY_SUCCESS(success, "[MPLANE] Failed to fill \"low-level-rx-endpoints\" node for %s.\n", rx_eps->name[prach_endpoint_name_offset]);
   }
 
   // PDSCH endpoints
@@ -459,23 +456,21 @@ static bool create_uplane_conf_v2(const ru_session_t *ru_session, const openair0
     VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-endpoint\" node.\n");
 
     // PRACH
-    if (i < num_prach_ch) {
-      struct lyd_node *prach_link_node = NULL;
-      char prach_link[16];
-      snprintf(prach_link, sizeof(prach_link), "%s%ld", "PrachLink", i);
-      ret = lyd_new_list(*root, NULL, "low-level-rx-links", 0, &prach_link_node, prach_link);
-      VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-links\" node.\n");
+    struct lyd_node *prach_link_node = NULL;
+    char prach_link[16];
+    snprintf(prach_link, sizeof(prach_link), "%s%ld", "PrachLink", i);
+    ret = lyd_new_list(*root, NULL, "low-level-rx-links", 0, &prach_link_node, prach_link);
+    VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-links\" node.\n");
 
-      ret = lyd_new_term(prach_link_node, NULL, "processing-element", u_proc_elem, 0, NULL);
-      VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"processing-element\" node.\n");
+    ret = lyd_new_term(prach_link_node, NULL, "processing-element", u_proc_elem, 0, NULL);
+    VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"processing-element\" node.\n");
 
-      ret = lyd_new_term(prach_link_node, NULL, "rx-array-carrier", ru_session->ru_mplane_config.rx_carriers.name[rx_carrier_id], 0, NULL);
-      VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"rx-array-carrier\" node.\n");
+    ret = lyd_new_term(prach_link_node, NULL, "rx-array-carrier", ru_session->ru_mplane_config.rx_carriers.name[rx_carrier_id], 0, NULL);
+    VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"rx-array-carrier\" node.\n");
 
-      const size_t prach_endpoint_name_offset = PRACH_EP_IDX(i);
-      ret = lyd_new_term(prach_link_node, NULL, "low-level-rx-endpoint", rx_eps->name[prach_endpoint_name_offset], 0, NULL);
-      VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-endpoint\" node.\n");
-    }
+    const size_t prach_endpoint_name_offset = PRACH_EP_IDX(i);
+    ret = lyd_new_term(prach_link_node, NULL, "low-level-rx-endpoint", rx_eps->name[prach_endpoint_name_offset], 0, NULL);
+    VERIFY_SUCCESS(ret == LY_SUCCESS, "[MPLANE] Failed to create \"low-level-rx-endpoint\" node.\n");
   }
 
   // PDSCH links
