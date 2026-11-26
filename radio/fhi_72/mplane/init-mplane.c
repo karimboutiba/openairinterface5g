@@ -5,6 +5,7 @@
 #include "init-mplane.h"
 #include "radio/fhi_72/oran-params.h"
 #include "get-mplane.h"
+#include "connect-mplane.h"
 #include "subscribe-mplane.h"
 #include "config-mplane.h"
 #include "xml/get-xml.h"
@@ -179,19 +180,30 @@ static void init_ru_notif(ru_session_t *ru_session, const char* buffer)
 static bool refresh_carrier_state(ru_session_t *ru_session)
 {
   char *answer = NULL;
-  bool success = get_mplane_filter(ru_session, "/o-ran-uplane-conf:user-plane-configuration", &answer);
-  AssertError(success, return false, "[MPLANE] Unable to read back the carrier states.\n");
-
   bool all_ready = false;
-  for (const char *p = answer; (p = strstr(p, "<state>")) != NULL; p += 7) {
-    const char *value = p + 7;
-    if (strncmp(value, "READY<", 6) != 0) {
-      all_ready = false;
-      break;
+  bool read_ok = true;
+
+  /* The read-back is best-effort: an O-RU that reconfigures itself on our
+     commit tears the NETCONF session down while it resets, so this <get> can
+     legitimately fail. Treat a failure like carriers that are not ready yet -
+     the notification-driven gate in transport_init() then waits for them to
+     come back, which is what it did before this read-back existed. Aborting
+     here instead would throw away a configuration the O-RU has just accepted. */
+  if (get_mplane_filter(ru_session, "/o-ran-uplane-conf:user-plane-configuration", &answer)) {
+    for (const char *p = answer; (p = strstr(p, "<state>")) != NULL; p += 7) {
+      const char *value = p + 7;
+      if (strncmp(value, "READY<", 6) != 0) {
+        all_ready = false;
+        break;
+      }
+      all_ready = true;
     }
-    all_ready = true;
+    free(answer);
+  } else {
+    read_ok = false;
+    MP_LOG_I("Could not read the carrier states back from RU \"%s\" - assuming it is still reconfiguring.\n",
+             ru_session->ru_ip_add);
   }
-  free(answer);
 
   const carrier_state_e state = all_ready ? READY_CARRIER : DISABLED_CARRIER;
   ru_session->ru_notif.tx_carrier_state = state;
@@ -200,7 +212,46 @@ static bool refresh_carrier_state(ru_session_t *ru_session)
   MP_LOG_I("Carriers of RU \"%s\" are %s after configuration.\n",
            ru_session->ru_ip_add, all_ready ? "READY" : "not yet READY");
 
-  return true;
+  return read_ok;
+}
+
+/* An O-RU that resets itself to apply our configuration drops the NETCONF
+   session with it, taking the subscription along: the carrier-state-change
+   notifications the readiness gate in transport_init() waits for are then never
+   delivered, and the DU waits forever on an O-RU that is in fact back up. Poll
+   the carrier states instead, rebuilding the session whenever a read fails. */
+#define CARRIER_POLL_PERIOD_S 5
+#define CARRIER_POLL_TIMEOUT_S 300
+
+static void reconnect_mplane(ru_session_t *ru_session)
+{
+  if (ru_session->session != NULL) {
+    nc_session_free((struct nc_session *)ru_session->session, NULL);
+    ru_session->session = NULL;
+  }
+
+  if (!connect_mplane(ru_session))
+    return;
+
+  /* the subscription died with the previous session */
+  if (!subscribe_mplane(ru_session, "NETCONF", NULL, (void *)&ru_session->ru_notif))
+    MP_LOG_I("Could not re-subscribe to notifications from RU \"%s\".\n", ru_session->ru_ip_add);
+}
+
+static void wait_for_carriers(ru_session_t *ru_session)
+{
+  for (int elapsed = 0; elapsed < CARRIER_POLL_TIMEOUT_S; elapsed += CARRIER_POLL_PERIOD_S) {
+    if (!refresh_carrier_state(ru_session)) {
+      reconnect_mplane(ru_session);
+    } else if (ru_session->ru_notif.tx_carrier_state == READY_CARRIER
+               && ru_session->ru_notif.rx_carrier_state == READY_CARRIER) {
+      return;
+    }
+    sleep(CARRIER_POLL_PERIOD_S);
+  }
+
+  MP_LOG_I("Carriers of RU \"%s\" are still not READY after %d s - leaving it to the notifications.\n",
+           ru_session->ru_ip_add, CARRIER_POLL_TIMEOUT_S);
 }
 
 bool manage_ru(ru_session_t *ru_session, const openair0_config_t *oai, const size_t num_rus)
@@ -275,8 +326,7 @@ bool manage_ru(ru_session_t *ru_session, const openair0_config_t *oai, const siz
       /* give a reconfiguration, if the commit triggered one, the time to take the
          carriers down before sampling their state */
       sleep(10);
-      success = refresh_carrier_state(ru_session);
-      AssertError(success, return false, "[MPLANE] Unable to continue.\n");
+      wait_for_carriers(ru_session);
       break;
     }
   }
